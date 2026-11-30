@@ -2,7 +2,7 @@
 
 # Glacier.Rag
 
-[![CI](https://github.com/ian-cowley/Glacier.Rag/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ian-cowley/Glacier.Rag/actions/workflows/dotnet.yml)
+[![CI](https://github.com/ian-cowley/Glacier.Rag/actions/workflows/publish-nuget.yml/badge.svg)](https://github.com/ian-cowley/Glacier.Rag/actions/workflows/publish-nuget.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![.NET 10](https://img.shields.io/badge/.NET-10.0-purple.svg)
 ![NativeAOT](https://img.shields.io/badge/NativeAOT-Compatible-brightgreen.svg)
@@ -86,8 +86,25 @@ var res = await rag.RetrieveAsync("How are tenant claims extracted?");
 
 ---
 
+## Benchmarks
+
+Measured on a Ryzen AI 9 HX 370 (Zen 5 AVX-512, Windows 11, .NET 10 `Release`). See [docs/benchmarks.md](docs/benchmarks.md) for methodology and full results.
+
+| Component | Workload | Latency | Allocation |
+| :--- | :--- | ---: | ---: |
+| `FastHashEmbeddingModel` (384D) | Fused FNV-1a token/trigram hash + L2 norm | 627.8 ns (2.08x vs baseline) | 0 B |
+| `LinearProjectionEmbeddingModel` (1536->384) | 4-row register-tiled AVX-512 GEMV | 22.64 us (1.14x) | 0 B |
+| `DocumentChunker.ChunkText` | ~100 KB spec (275 chunks, overlap 64) | 40.76 us (2.08x) | 315.8 KB |
+| `EntityExtractor.Extract` | 50 paragraphs (246 entities, 213 triplets) | 47.67 us (1.67x) | 61.4 KB (2.94x less) |
+| `HybridGraphScorer.ScoreAndRerankHippoRag` | 2,000-node CSR PPR + RRF, Top 5 | 86.47 us (2.14x) | 5.6 KB (4.64x less) |
+| `GraphRagEngine.IndexDocument` | 500 multi-entity documents (384D) | 9,618 docs/s (51.99 ms) | 1,201.0 KB |
+| `GraphRagEngine.Retrieve` | 2,000-doc corpus, Top 5, 2 hops | 59.27 us (1.35x) | 17.9 KB |
+
+---
+
 ## Documentation
 
+- [Benchmarks](docs/benchmarks.md) — Hardware methodology, before/after table, and kernel trade-offs
 - [User Manual](docs/manual.md) — Sync/async `GraphRagEngine`, `RagOptions`, chunking, entity extraction, all 4 embedding models, and `AskAsync`
 - [Architecture](docs/architecture.md) — Dual HNSW + CSR graph layout, cached `InMemoryCsrGraph` snapshots, HippoRAG PPR scoring, and concurrency model
 - [Changelog](CHANGELOG.md) — Release history from `v1.0.2` through `v1.4.3`

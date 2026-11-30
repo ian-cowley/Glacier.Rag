@@ -25,10 +25,10 @@ internal sealed class InMemoryCsrGraph
     public int[] ColumnIndices { get; }
     public float[] EdgeWeights { get; }
     public IReadOnlyDictionary<string, int> ExternalToInternalId => _externalToInternalId;
-    internal IReadOnlyDictionary<string, List<int>> ExternalToInternalIdsIgnoreCase => _externalToInternalIdsIgnoreCase;
 
     private readonly Dictionary<string, int> _externalToInternalId;
-    private readonly Dictionary<string, List<int>> _externalToInternalIdsIgnoreCase;
+    private readonly Dictionary<string, int> _externalToInternalIdIgnoreCase;
+    private readonly Dictionary<string, List<int>>? _externalToInternalIdsIgnoreCaseOverflow;
 
     public InMemoryCsrGraph(
         int nodeCount,
@@ -44,18 +44,25 @@ internal sealed class InMemoryCsrGraph
         ColumnIndices = columnIndices;
         EdgeWeights = edgeWeights;
         _externalToInternalId = externalToInternalId;
-        _externalToInternalIdsIgnoreCase = new Dictionary<string, List<int>>(
+        _externalToInternalIdIgnoreCase = new Dictionary<string, int>(
             externalToInternalId.Count,
             StringComparer.OrdinalIgnoreCase);
+
+        Dictionary<string, List<int>>? overflow = null;
         foreach (var kv in externalToInternalId)
         {
-            if (!_externalToInternalIdsIgnoreCase.TryGetValue(kv.Key, out var ids))
+            if (!_externalToInternalIdIgnoreCase.TryAdd(kv.Key, kv.Value))
             {
-                ids = new List<int>(1);
-                _externalToInternalIdsIgnoreCase[kv.Key] = ids;
+                overflow ??= new Dictionary<string, List<int>>(4, StringComparer.OrdinalIgnoreCase);
+                if (!overflow.TryGetValue(kv.Key, out var list))
+                {
+                    list = new List<int>(2) { _externalToInternalIdIgnoreCase[kv.Key] };
+                    overflow[kv.Key] = list;
+                }
+                list.Add(kv.Value);
             }
-            ids.Add(kv.Value);
         }
+        _externalToInternalIdsIgnoreCaseOverflow = overflow;
     }
 
     public bool TryGetInternalId(string externalId, out int internalId)
@@ -65,14 +72,20 @@ internal sealed class InMemoryCsrGraph
             return true;
         }
 
-        if (_externalToInternalIdsIgnoreCase.TryGetValue(externalId, out var ids) && ids.Count > 0)
+        return _externalToInternalIdIgnoreCase.TryGetValue(externalId, out internalId);
+    }
+
+    internal bool TryGetInternalIdsIgnoreCase(string externalId, out int firstId, out List<int>? allIds)
+    {
+        if (_externalToInternalIdsIgnoreCaseOverflow != null &&
+            _externalToInternalIdsIgnoreCaseOverflow.TryGetValue(externalId, out allIds))
         {
-            internalId = ids[0];
+            firstId = allIds[0];
             return true;
         }
 
-        internalId = 0;
-        return false;
+        allIds = null;
+        return _externalToInternalIdIgnoreCase.TryGetValue(externalId, out firstId);
     }
 
     public static InMemoryCsrGraph CompileFromForwardStar(GraphStore source)

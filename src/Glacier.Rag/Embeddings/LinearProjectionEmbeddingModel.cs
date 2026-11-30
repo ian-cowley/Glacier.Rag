@@ -113,33 +113,170 @@ public sealed class LinearProjectionEmbeddingModel : IEmbeddingModel
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private unsafe void GemvProject(ReadOnlySpan<float> src, Span<float> dst)
     {
+        int inputDim = _inputDim;
+        int outputDim = _outputDim;
+
         fixed (float* pSrc = src)
         fixed (float* pW = _weights)
         fixed (float* pB = _bias)
         fixed (float* pDst = dst)
         {
-            for (int r = 0; r < _outputDim; r++)
+            int r = 0;
+
+            if (Avx512F.IsSupported && inputDim >= 16)
             {
-                float* rowW = pW + (nuint)r * (nuint)_inputDim;
+                for (; r <= outputDim - 4; r += 4)
+                {
+                    float* w0 = pW + (nuint)r * (nuint)inputDim;
+                    float* w1 = w0 + inputDim;
+                    float* w2 = w1 + inputDim;
+                    float* w3 = w2 + inputDim;
+
+                    var acc0a = Vector512<float>.Zero;
+                    var acc1a = Vector512<float>.Zero;
+                    var acc2a = Vector512<float>.Zero;
+                    var acc3a = Vector512<float>.Zero;
+
+                    int c = 0;
+                    if (inputDim >= 32)
+                    {
+                        var acc0b = Vector512<float>.Zero;
+                        var acc1b = Vector512<float>.Zero;
+                        var acc2b = Vector512<float>.Zero;
+                        var acc3b = Vector512<float>.Zero;
+
+                        for (; c <= inputDim - 32; c += 32)
+                        {
+                            var s0 = Vector512.Load(pSrc + c);
+                            var s1 = Vector512.Load(pSrc + c + 16);
+
+                            acc0a = Avx512F.FusedMultiplyAdd(s0, Vector512.Load(w0 + c), acc0a);
+                            acc0b = Avx512F.FusedMultiplyAdd(s1, Vector512.Load(w0 + c + 16), acc0b);
+
+                            acc1a = Avx512F.FusedMultiplyAdd(s0, Vector512.Load(w1 + c), acc1a);
+                            acc1b = Avx512F.FusedMultiplyAdd(s1, Vector512.Load(w1 + c + 16), acc1b);
+
+                            acc2a = Avx512F.FusedMultiplyAdd(s0, Vector512.Load(w2 + c), acc2a);
+                            acc2b = Avx512F.FusedMultiplyAdd(s1, Vector512.Load(w2 + c + 16), acc2b);
+
+                            acc3a = Avx512F.FusedMultiplyAdd(s0, Vector512.Load(w3 + c), acc3a);
+                            acc3b = Avx512F.FusedMultiplyAdd(s1, Vector512.Load(w3 + c + 16), acc3b);
+                        }
+
+                        acc0a += acc0b;
+                        acc1a += acc1b;
+                        acc2a += acc2b;
+                        acc3a += acc3b;
+                    }
+
+                    for (; c <= inputDim - 16; c += 16)
+                    {
+                        var s0 = Vector512.Load(pSrc + c);
+                        acc0a = Avx512F.FusedMultiplyAdd(s0, Vector512.Load(w0 + c), acc0a);
+                        acc1a = Avx512F.FusedMultiplyAdd(s0, Vector512.Load(w1 + c), acc1a);
+                        acc2a = Avx512F.FusedMultiplyAdd(s0, Vector512.Load(w2 + c), acc2a);
+                        acc3a = Avx512F.FusedMultiplyAdd(s0, Vector512.Load(w3 + c), acc3a);
+                    }
+
+                    float sum0 = pB[r] + Vector512.Sum(acc0a);
+                    float sum1 = pB[r + 1] + Vector512.Sum(acc1a);
+                    float sum2 = pB[r + 2] + Vector512.Sum(acc2a);
+                    float sum3 = pB[r + 3] + Vector512.Sum(acc3a);
+
+                    for (; c < inputDim; c++)
+                    {
+                        float sc = pSrc[c];
+                        sum0 += sc * w0[c];
+                        sum1 += sc * w1[c];
+                        sum2 += sc * w2[c];
+                        sum3 += sc * w3[c];
+                    }
+
+                    pDst[r] = sum0;
+                    pDst[r + 1] = sum1;
+                    pDst[r + 2] = sum2;
+                    pDst[r + 3] = sum3;
+                }
+            }
+            else if (Avx2.IsSupported && inputDim >= 8)
+            {
+                for (; r <= outputDim - 4; r += 4)
+                {
+                    float* w0 = pW + (nuint)r * (nuint)inputDim;
+                    float* w1 = w0 + inputDim;
+                    float* w2 = w1 + inputDim;
+                    float* w3 = w2 + inputDim;
+
+                    var acc0 = Vector256<float>.Zero;
+                    var acc1 = Vector256<float>.Zero;
+                    var acc2 = Vector256<float>.Zero;
+                    var acc3 = Vector256<float>.Zero;
+
+                    int c = 0;
+                    if (Fma.IsSupported)
+                    {
+                        for (; c <= inputDim - 8; c += 8)
+                        {
+                            var s0 = Vector256.Load(pSrc + c);
+                            acc0 = Fma.MultiplyAdd(s0, Vector256.Load(w0 + c), acc0);
+                            acc1 = Fma.MultiplyAdd(s0, Vector256.Load(w1 + c), acc1);
+                            acc2 = Fma.MultiplyAdd(s0, Vector256.Load(w2 + c), acc2);
+                            acc3 = Fma.MultiplyAdd(s0, Vector256.Load(w3 + c), acc3);
+                        }
+                    }
+                    else
+                    {
+                        for (; c <= inputDim - 8; c += 8)
+                        {
+                            var s0 = Vector256.Load(pSrc + c);
+                            acc0 = Vector256.Add(acc0, Vector256.Multiply(s0, Vector256.Load(w0 + c)));
+                            acc1 = Vector256.Add(acc1, Vector256.Multiply(s0, Vector256.Load(w1 + c)));
+                            acc2 = Vector256.Add(acc2, Vector256.Multiply(s0, Vector256.Load(w2 + c)));
+                            acc3 = Vector256.Add(acc3, Vector256.Multiply(s0, Vector256.Load(w3 + c)));
+                        }
+                    }
+
+                    float sum0 = pB[r] + Vector256.Sum(acc0);
+                    float sum1 = pB[r + 1] + Vector256.Sum(acc1);
+                    float sum2 = pB[r + 2] + Vector256.Sum(acc2);
+                    float sum3 = pB[r + 3] + Vector256.Sum(acc3);
+
+                    for (; c < inputDim; c++)
+                    {
+                        float sc = pSrc[c];
+                        sum0 += sc * w0[c];
+                        sum1 += sc * w1[c];
+                        sum2 += sc * w2[c];
+                        sum3 += sc * w3[c];
+                    }
+
+                    pDst[r] = sum0;
+                    pDst[r + 1] = sum1;
+                    pDst[r + 2] = sum2;
+                    pDst[r + 3] = sum3;
+                }
+            }
+
+            for (; r < outputDim; r++)
+            {
+                float* rowW = pW + (nuint)r * (nuint)inputDim;
                 float sum = pB[r];
 
                 int c = 0;
 
-                // 1. AVX-512 FMA Vector Path (16 floats per iteration)
-                if (Avx512F.IsSupported && _inputDim >= 16)
+                if (Avx512F.IsSupported && inputDim >= 16)
                 {
                     var acc = Vector512<float>.Zero;
-                    for (; c <= _inputDim - 16; c += 16)
+                    for (; c <= inputDim - 16; c += 16)
                     {
                         acc = Avx512F.FusedMultiplyAdd(Vector512.Load(pSrc + c), Vector512.Load(rowW + c), acc);
                     }
                     sum += Vector512.Sum(acc);
                 }
-                // 2. AVX2 / FMA Vector Path (8 floats per iteration)
-                else if (Avx2.IsSupported && _inputDim >= 8)
+                else if (Avx2.IsSupported && inputDim >= 8)
                 {
                     var acc = Vector256<float>.Zero;
-                    for (; c <= _inputDim - 8; c += 8)
+                    for (; c <= inputDim - 8; c += 8)
                     {
                         acc = Fma.IsSupported
                             ? Fma.MultiplyAdd(Vector256.Load(pSrc + c), Vector256.Load(rowW + c), acc)
@@ -147,11 +284,10 @@ public sealed class LinearProjectionEmbeddingModel : IEmbeddingModel
                     }
                     sum += Vector256.Sum(acc);
                 }
-                // 3. Vector128 (ARM64 NEON / SSE) Vector Path (4 floats per iteration)
-                else if (Vector128.IsHardwareAccelerated && _inputDim >= 4)
+                else if (Vector128.IsHardwareAccelerated && inputDim >= 4)
                 {
                     var acc = Vector128<float>.Zero;
-                    for (; c <= _inputDim - 4; c += 4)
+                    for (; c <= inputDim - 4; c += 4)
                     {
                         var vSrc = Vector128.Load(pSrc + c);
                         var vW = Vector128.Load(rowW + c);
@@ -164,8 +300,7 @@ public sealed class LinearProjectionEmbeddingModel : IEmbeddingModel
                     sum += Vector128.Sum(acc);
                 }
 
-                // 4. Scalar cleanup
-                for (; c < _inputDim; c++)
+                for (; c < inputDim; c++)
                 {
                     sum += pSrc[c] * rowW[c];
                 }

@@ -343,6 +343,25 @@ public sealed class GraphRagEngine : IDisposable
         canonicals.Add(entity);
     }
 
+    private sealed class TripletIgnoreCaseComparer : IEqualityComparer<(string Source, string Predicate, string Target)>
+    {
+        public static readonly TripletIgnoreCaseComparer Instance = new();
+
+        public bool Equals((string Source, string Predicate, string Target) x, (string Source, string Predicate, string Target) y) =>
+            StringComparer.OrdinalIgnoreCase.Equals(x.Source, y.Source) &&
+            StringComparer.OrdinalIgnoreCase.Equals(x.Predicate, y.Predicate) &&
+            StringComparer.OrdinalIgnoreCase.Equals(x.Target, y.Target);
+
+        public int GetHashCode((string Source, string Predicate, string Target) obj)
+        {
+            var hc = new HashCode();
+            hc.Add(obj.Source, StringComparer.OrdinalIgnoreCase);
+            hc.Add(obj.Predicate, StringComparer.OrdinalIgnoreCase);
+            hc.Add(obj.Target, StringComparer.OrdinalIgnoreCase);
+            return hc.ToHashCode();
+        }
+    }
+
     /// <summary>
     /// Executes hybrid retrieval combining dense vector search and multi-hop graph hops with authentic RRF scoring.
     /// </summary>
@@ -352,14 +371,23 @@ public sealed class GraphRagEngine : IDisposable
         ArgumentNullException.ThrowIfNull(query);
 
         int topK = options?.TopK ?? 3;
-        float[]? queryEmb = null;
         if (topK > 0)
         {
-            queryEmb = new float[_embeddingModel.Dimensions];
-            _embeddingModel.GenerateEmbedding(query, queryEmb);
+            int dims = _embeddingModel.Dimensions;
+            float[] rentedEmb = ArrayPool<float>.Shared.Rent(dims);
+            try
+            {
+                Span<float> queryEmb = rentedEmb.AsSpan(0, dims);
+                _embeddingModel.GenerateEmbedding(query, queryEmb);
+                return RetrieveWithQueryEmbedding(query, queryEmb, options);
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(rentedEmb);
+            }
         }
 
-        return RetrieveWithQueryEmbedding(query, queryEmb, options);
+        return RetrieveWithQueryEmbedding(query, ReadOnlySpan<float>.Empty, options);
     }
 
     /// <summary>
@@ -391,10 +419,10 @@ public sealed class GraphRagEngine : IDisposable
         }
 
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
-        return RetrieveWithQueryEmbedding(query, queryEmb, options);
+        return RetrieveWithQueryEmbedding(query, queryEmb is null ? ReadOnlySpan<float>.Empty : queryEmb, options);
     }
 
-    private HybridRetrievalResult RetrieveWithQueryEmbedding(string query, float[]? queryEmb, RagOptions? options)
+    private HybridRetrievalResult RetrieveWithQueryEmbedding(string query, ReadOnlySpan<float> queryEmb, RagOptions? options)
     {
         int topK = options?.TopK ?? 3;
         int maxHops = options?.MaxGraphHops ?? 2;
@@ -407,7 +435,7 @@ public sealed class GraphRagEngine : IDisposable
             var swVec = Stopwatch.StartNew();
             SearchResult[] rawVectorResults;
             int indexedCount = _vectorIndex.Count;
-            if (topK <= 0 || queryEmb == null || indexedCount == 0)
+            if (topK <= 0 || queryEmb.IsEmpty || indexedCount == 0)
             {
                 rawVectorResults = [];
             }
@@ -437,11 +465,11 @@ public sealed class GraphRagEngine : IDisposable
 
             // 2. Extract query entities (chunk-seeded entities and relation extraction are deferred until after RRF TopK selection)
             var swGraph = Stopwatch.StartNew();
-            var (queryEntities, _) = EntityExtractor.Extract(query);
+            var queryEntities = EntityExtractor.ExtractEntitiesOnly(query);
             var queryEntitySet = new HashSet<string>(queryEntities, StringComparer.OrdinalIgnoreCase);
 
             // Resolve case-variant query entities to canonical Ordinal graph node IDs for GraphStore / CSR lookups.
-            var resolvedQueryEntitySet = new HashSet<string>(StringComparer.Ordinal);
+            var resolvedQueryEntitySet = new HashSet<string>(queryEntitySet.Count, StringComparer.Ordinal);
             foreach (var q in queryEntitySet)
             {
                 if (_canonicalEntitiesByLower.TryGetValue(q, out var canonicals) && canonicals.Count > 0)
@@ -486,7 +514,7 @@ public sealed class GraphRagEngine : IDisposable
                 {
                     int maxGraphCandidates = (int)Math.Min(Math.Max((long)topK * 4L, 16L), Math.Max(_chunksById.Count, 16));
                     graphCandidateIds = new List<string>(maxGraphCandidates);
-                    var seenChunkIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var seenChunkIds = new HashSet<string>(maxGraphCandidates, StringComparer.OrdinalIgnoreCase);
                     foreach (var ent in graphExpandedEntities)
                     {
                         if (_entityToChunkIds.TryGetValue(ent, out var linkedChunks))
@@ -597,7 +625,7 @@ public sealed class GraphRagEngine : IDisposable
 
                 if (maxTriplets > 0)
                 {
-                    var seenTriplets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var seenTriplets = new HashSet<(string Source, string Predicate, string Target)>(TripletIgnoreCaseComparer.Instance);
 
                     for (int i = 0; i < chunkExactEntities.Count; i++)
                     {
@@ -607,8 +635,7 @@ public sealed class GraphRagEngine : IDisposable
 
                         foreach (var t in triplets)
                         {
-                            string key = $"{t.Source}|{t.Predicate}|{t.Target}";
-                            if (seenTriplets.Add(key))
+                            if (seenTriplets.Add((t.Source, t.Predicate, t.Target)))
                             {
                                 relations.Add(new GraphRelation
                                 {
@@ -634,8 +661,7 @@ public sealed class GraphRagEngine : IDisposable
 
                             foreach (var t in triplets)
                             {
-                                string key = $"{t.Source}|{t.Predicate}|{t.Target}";
-                                if (seenTriplets.Add(key))
+                                if (seenTriplets.Add((t.Source, t.Predicate, t.Target)))
                                 {
                                     relations.Add(new GraphRelation
                                     {
@@ -653,13 +679,13 @@ public sealed class GraphRagEngine : IDisposable
             swGraph.Stop();
 
             // 5. Synthesize Context Prompt
-            var sb = new StringBuilder();
+            var sb = new StringBuilder(512 + scoredChunks.Count * 256);
             sb.AppendLine("=== KNOWLEDGE GRAPH STRUCTURAL RELATIONSHIPS ===");
             if (relations.Count > 0)
             {
                 foreach (var r in relations)
                 {
-                    sb.AppendLine($"* {r.Source} -> {r.Relation} -> {r.Target}");
+                    sb.Append("* ").Append(r.Source).Append(" -> ").Append(r.Relation).Append(" -> ").AppendLine(r.Target);
                 }
             }
             else

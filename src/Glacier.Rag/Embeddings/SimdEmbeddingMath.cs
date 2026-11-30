@@ -22,27 +22,99 @@ internal static class SimdEmbeddingMath
 
         if (Vector512.IsHardwareAccelerated && len >= 16)
         {
-            var acc = Vector512<float>.Zero;
-            for (; i <= len - 16; i += 16)
+            if (len >= 64)
             {
-                var v = Vector512.LoadUnsafe(ref Unsafe.Add(ref pVec, i));
-                acc = Avx512F.IsSupported
-                    ? Avx512F.FusedMultiplyAdd(v, v, acc)
-                    : acc + (v * v);
+                var acc0 = Vector512<float>.Zero;
+                var acc1 = Vector512<float>.Zero;
+                var acc2 = Vector512<float>.Zero;
+                var acc3 = Vector512<float>.Zero;
+
+                for (; i <= len - 64; i += 64)
+                {
+                    var v0 = Vector512.LoadUnsafe(ref Unsafe.Add(ref pVec, i));
+                    var v1 = Vector512.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 16));
+                    var v2 = Vector512.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 32));
+                    var v3 = Vector512.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 48));
+
+                    if (Avx512F.IsSupported)
+                    {
+                        acc0 = Avx512F.FusedMultiplyAdd(v0, v0, acc0);
+                        acc1 = Avx512F.FusedMultiplyAdd(v1, v1, acc1);
+                        acc2 = Avx512F.FusedMultiplyAdd(v2, v2, acc2);
+                        acc3 = Avx512F.FusedMultiplyAdd(v3, v3, acc3);
+                    }
+                    else
+                    {
+                        acc0 += v0 * v0;
+                        acc1 += v1 * v1;
+                        acc2 += v2 * v2;
+                        acc3 += v3 * v3;
+                    }
+                }
+
+                sumSq += Vector512.Sum((acc0 + acc1) + (acc2 + acc3));
             }
-            sumSq += Vector512.Sum(acc);
+
+            if (i <= len - 16)
+            {
+                var acc = Vector512<float>.Zero;
+                for (; i <= len - 16; i += 16)
+                {
+                    var v = Vector512.LoadUnsafe(ref Unsafe.Add(ref pVec, i));
+                    acc = Avx512F.IsSupported
+                        ? Avx512F.FusedMultiplyAdd(v, v, acc)
+                        : acc + (v * v);
+                }
+                sumSq += Vector512.Sum(acc);
+            }
         }
         else if (Vector256.IsHardwareAccelerated && len >= 8)
         {
-            var acc = Vector256<float>.Zero;
-            for (; i <= len - 8; i += 8)
+            if (len >= 32)
             {
-                var v = Vector256.LoadUnsafe(ref Unsafe.Add(ref pVec, i));
-                acc = Fma.IsSupported
-                    ? Fma.MultiplyAdd(v, v, acc)
-                    : acc + (v * v);
+                var acc0 = Vector256<float>.Zero;
+                var acc1 = Vector256<float>.Zero;
+                var acc2 = Vector256<float>.Zero;
+                var acc3 = Vector256<float>.Zero;
+
+                for (; i <= len - 32; i += 32)
+                {
+                    var v0 = Vector256.LoadUnsafe(ref Unsafe.Add(ref pVec, i));
+                    var v1 = Vector256.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 8));
+                    var v2 = Vector256.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 16));
+                    var v3 = Vector256.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 24));
+
+                    if (Fma.IsSupported)
+                    {
+                        acc0 = Fma.MultiplyAdd(v0, v0, acc0);
+                        acc1 = Fma.MultiplyAdd(v1, v1, acc1);
+                        acc2 = Fma.MultiplyAdd(v2, v2, acc2);
+                        acc3 = Fma.MultiplyAdd(v3, v3, acc3);
+                    }
+                    else
+                    {
+                        acc0 += v0 * v0;
+                        acc1 += v1 * v1;
+                        acc2 += v2 * v2;
+                        acc3 += v3 * v3;
+                    }
+                }
+
+                sumSq += Vector256.Sum((acc0 + acc1) + (acc2 + acc3));
             }
-            sumSq += Vector256.Sum(acc);
+
+            if (i <= len - 8)
+            {
+                var acc = Vector256<float>.Zero;
+                for (; i <= len - 8; i += 8)
+                {
+                    var v = Vector256.LoadUnsafe(ref Unsafe.Add(ref pVec, i));
+                    acc = Fma.IsSupported
+                        ? Fma.MultiplyAdd(v, v, acc)
+                        : acc + (v * v);
+                }
+                sumSq += Vector256.Sum(acc);
+            }
         }
         else if (Vector128.IsHardwareAccelerated && len >= 4)
         {
@@ -73,6 +145,18 @@ internal static class SimdEmbeddingMath
             if (Vector512.IsHardwareAccelerated && len >= 16)
             {
                 var invVec = Vector512.Create(invNorm);
+                for (; i <= len - 64; i += 64)
+                {
+                    var v0 = Vector512.LoadUnsafe(ref Unsafe.Add(ref pVec, i));
+                    var v1 = Vector512.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 16));
+                    var v2 = Vector512.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 32));
+                    var v3 = Vector512.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 48));
+
+                    (v0 * invVec).StoreUnsafe(ref Unsafe.Add(ref pVec, i));
+                    (v1 * invVec).StoreUnsafe(ref Unsafe.Add(ref pVec, i + 16));
+                    (v2 * invVec).StoreUnsafe(ref Unsafe.Add(ref pVec, i + 32));
+                    (v3 * invVec).StoreUnsafe(ref Unsafe.Add(ref pVec, i + 48));
+                }
                 for (; i <= len - 16; i += 16)
                 {
                     var v = Vector512.LoadUnsafe(ref Unsafe.Add(ref pVec, i));
@@ -82,6 +166,18 @@ internal static class SimdEmbeddingMath
             else if (Vector256.IsHardwareAccelerated && len >= 8)
             {
                 var invVec = Vector256.Create(invNorm);
+                for (; i <= len - 32; i += 32)
+                {
+                    var v0 = Vector256.LoadUnsafe(ref Unsafe.Add(ref pVec, i));
+                    var v1 = Vector256.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 8));
+                    var v2 = Vector256.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 16));
+                    var v3 = Vector256.LoadUnsafe(ref Unsafe.Add(ref pVec, i + 24));
+
+                    (v0 * invVec).StoreUnsafe(ref Unsafe.Add(ref pVec, i));
+                    (v1 * invVec).StoreUnsafe(ref Unsafe.Add(ref pVec, i + 8));
+                    (v2 * invVec).StoreUnsafe(ref Unsafe.Add(ref pVec, i + 16));
+                    (v3 * invVec).StoreUnsafe(ref Unsafe.Add(ref pVec, i + 24));
+                }
                 for (; i <= len - 8; i += 8)
                 {
                     var v = Vector256.LoadUnsafe(ref Unsafe.Add(ref pVec, i));

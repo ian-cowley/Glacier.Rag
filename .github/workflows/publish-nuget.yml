@@ -4,7 +4,14 @@ on:
   push:
     branches: [main, master]
     tags: ['v*']
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -15,17 +22,26 @@ jobs:
       id-token: write
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('Directory.Packages.props', '**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
 
       - name: Setup NuGet sources
         run: |
@@ -34,9 +50,9 @@ jobs:
       - name: Restore dependencies (wait for upstream NuGet indexing)
         run: |
           elapsed=0
-          until dotnet restore --no-cache > /dev/null 2>&1; do
+          until dotnet restore tests/Glacier.Rag.Tests/Glacier.Rag.Tests.csproj -p:UseLocalProjectReferences=false > /dev/null 2>&1; do
             if [ $elapsed -ge 1200 ]; then
-              dotnet restore --no-cache
+              dotnet restore tests/Glacier.Rag.Tests/Glacier.Rag.Tests.csproj -p:UseLocalProjectReferences=false
               exit 1
             fi
             echo "Waiting for upstream NuGet packages to index (${elapsed}s elapsed)..."
@@ -45,13 +61,13 @@ jobs:
           done
 
       - name: Build
-        run: dotnet build --configuration Release --no-restore
+        run: dotnet build tests/Glacier.Rag.Tests/Glacier.Rag.Tests.csproj --configuration Release --no-restore -p:UseLocalProjectReferences=false
 
-      - name: Run tests
-        run: dotnet test tests/Glacier.Rag.Tests/Glacier.Rag.Tests.csproj --configuration Release --no-restore --no-build --blame-hang --blame-hang-dump-type none --blame-hang-timeout 60s
+      - name: Run non-GPU smoke tests
+        run: dotnet test tests/Glacier.Rag.Tests/Glacier.Rag.Tests.csproj --configuration Release --no-restore --no-build -p:UseLocalProjectReferences=false --filter "Hardware!=Gpu" --blame-hang --blame-hang-dump-type none --blame-hang-timeout 60s
 
-      - name: Pack
-        run: dotnet pack src/Glacier.Rag/Glacier.Rag.csproj --configuration Release --no-build --output packages
+      - name: Pack Glacier.Rag
+        run: dotnet pack src/Glacier.Rag/Glacier.Rag.csproj --configuration Release --no-build -p:UseLocalProjectReferences=false --output packages
 
       - name: NuGet login (OIDC Trusted Publishing)
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
