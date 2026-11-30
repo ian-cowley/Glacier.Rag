@@ -12,8 +12,8 @@
 
     <!-- NuGet Package Properties -->
     <PackageId>Glacier.Rag</PackageId>
-    <Version>1.4.3</Version>
-    <PackageReleaseNotes>v1.4.3: Cached CSR HippoRAG PPR reranking, numeric acronym false-positive guard, chunk overlap floor, and aligned Graph/Inference/Vector deps.</PackageReleaseNotes>
+    <Version>1.4.4</Version>
+    <PackageReleaseNotes>v1.4.4: Single-pass FastHash/SIMD chunking/entity extraction, pooled HippoRAG scoring, and aligned Inference 1.10.3 / Vector 1.3.2 deps.</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
     <Description>Pure C# .NET 10 in-process GraphRAG engine. Unifies dense SIMD vector search (Glacier.Vector) and zero-allocation CSR knowledge graph traversal (Glacier.Graph) directly with native LLM inference (Glacier.Inference) in a single memory space. Replaces Python LangChain, LlamaIndex, Chroma, and Neo4j.</Description>
