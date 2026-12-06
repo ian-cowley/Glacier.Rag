@@ -2,6 +2,10 @@
 
 All notable changes to `Glacier.Rag` are documented here.
 
+## v1.4.5
+
+- Aligned `Glacier.Graph` (`1.3.0`), `Glacier.Inference` (`1.11.0`), and `Glacier.Vector` (`1.4.0`) package dependencies.
+
 ## v1.4.3
 
 - Cached CSR graph compilation (`InMemoryCsrGraph`) for HippoRAG Personalized PageRank reranking (`HybridGraphScorer.ScoreAndRerankHippoRag`).
