@@ -2,9 +2,18 @@
 
 All notable changes to `Glacier.Rag` are documented here.
 
-## v1.4.5
+## v1.4.6 (2026-12-07)
+
+- Aligned `Glacier.Inference` package dependency to `1.12.0`.
+
+## v1.4.5 (2026-12-06)
 
 - Aligned `Glacier.Graph` (`1.3.0`), `Glacier.Inference` (`1.11.0`), and `Glacier.Vector` (`1.4.0`) package dependencies.
+
+## v1.4.4 (2026-11-30)
+
+- Optimized `FastHashEmbeddingModel`, `LinearProjectionEmbeddingModel`, `DocumentChunker`, `EntityExtractor`, and HippoRAG Personalized PageRank CPU paths (`1fb1e06`).
+- Standardized repository documentation (`README.md`, `docs/manual.md`, `docs/architecture.md`, `docs/benchmarks.md`) and aligned `Glacier.Inference` (`1.10.3`) and `Glacier.Vector` (`1.3.2`).
 
 ## v1.4.3
 

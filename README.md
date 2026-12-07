@@ -107,7 +107,7 @@ Measured on a Ryzen AI 9 HX 370 (Zen 5 AVX-512, Windows 11, .NET 10 `Release`). 
 - [Benchmarks](docs/benchmarks.md) — Hardware methodology, before/after table, and kernel trade-offs
 - [User Manual](docs/manual.md) — Sync/async `GraphRagEngine`, `RagOptions`, chunking, entity extraction, all 4 embedding models, and `AskAsync`
 - [Architecture](docs/architecture.md) — Dual HNSW + CSR graph layout, cached `InMemoryCsrGraph` snapshots, HippoRAG PPR scoring, and concurrency model
-- [Changelog](CHANGELOG.md) — Release history from `v1.0.2` through `v1.4.3`
+- [Changelog](CHANGELOG.md) — Release history from `v1.0.2` through `v1.4.6`
 
 ---
 
