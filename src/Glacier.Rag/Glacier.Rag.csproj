@@ -12,8 +12,8 @@
 
     <!-- NuGet Package Properties -->
     <PackageId>Glacier.Rag</PackageId>
-    <Version>1.4.5</Version>
-    <PackageReleaseNotes>v1.4.5: Aligned Glacier.Graph 1.3.0, Glacier.Inference 1.11.0, and Glacier.Vector 1.4.0 dependencies.</PackageReleaseNotes>
+    <Version>1.4.6</Version>
+    <PackageReleaseNotes>v1.4.6: Aligned Glacier.Inference 1.12.0 dependency.</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
     <Description>Pure C# .NET 10 in-process GraphRAG engine. Unifies dense SIMD vector search (Glacier.Vector) and zero-allocation CSR knowledge graph traversal (Glacier.Graph) directly with native LLM inference (Glacier.Inference) in a single memory space. Replaces Python LangChain, LlamaIndex, Chroma, and Neo4j.</Description>
