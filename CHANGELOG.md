@@ -2,6 +2,10 @@
 
 All notable changes to `Glacier.Rag` are documented here.
 
+## v1.5.1 (2026-12-09)
+
+- Aligned `Glacier.Inference` package dependency to `1.13.1`.
+
 ## v1.5.0 (2026-12-09)
 
 - **MDL Marginal-Information-Gain Reranking (`MdlInformationGainReranker`, `GraphRagEngine`):** Added Native AOT-safe greedy submodular conditional-surprisal deduplication and reranking backed by `Glacier.Bundle 1.2.0` (`ITokenSurprisalScorer` / `AdaptiveMarkovSurprisalScorer`), opt-in via `RagOptions.EnableMdlReranking` and `MinMdlCompressionGainRatio`.

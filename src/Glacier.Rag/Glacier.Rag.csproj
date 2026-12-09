@@ -12,8 +12,8 @@
 
     <!-- NuGet Package Properties -->
     <PackageId>Glacier.Rag</PackageId>
-    <Version>1.5.0</Version>
-    <PackageReleaseNotes>v1.5.0: Added Native AOT MdlInformationGainReranker (conditional-surprisal MDL deduplication/reranking via Glacier.Bundle 1.2.0) integrated into GraphRagEngine via RagOptions.EnableMdlReranking.</PackageReleaseNotes>
+    <Version>1.5.1</Version>
+    <PackageReleaseNotes>v1.5.1: Aligned Glacier.Inference 1.13.1 dependency (Vulkan/RDNA3.5 Loom-inspired decode and speculative policy upgrades).</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
     <Description>Pure C# .NET 10 in-process GraphRAG engine. Unifies dense SIMD vector search (Glacier.Vector) and zero-allocation CSR knowledge graph traversal (Glacier.Graph) directly with native LLM inference (Glacier.Inference) in a single memory space. Replaces Python LangChain, LlamaIndex, Chroma, and Neo4j.</Description>
