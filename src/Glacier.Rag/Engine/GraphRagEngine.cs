@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Glacier.Bundle.Budgeting;
 using Glacier.Graph.Storage;
 using Glacier.Graph.Traversal;
 using Glacier.Inference.Engine;
@@ -26,6 +27,23 @@ public sealed class RagOptions
     public float MinSimilarity { get; set; } = 0.0f;
     public bool SynthesizeWithLlm { get; set; } = false;
     public int MaxTokensToGenerate { get; set; } = 256;
+
+    /// <summary>
+    /// When true, oversamples hybrid candidates and applies greedy submodular MDL marginal-information-gain
+    /// reranking (<see cref="MdlInformationGainReranker"/>) so retrieved TopK chunks maximize unique
+    /// information per token instead of packing near-duplicate overlapping chunks.
+    /// </summary>
+    public bool EnableMdlReranking { get; set; } = false;
+
+    /// <summary>
+    /// Minimum conditional-to-unconditional compression-gain ratio required when <see cref="EnableMdlReranking"/> is true.
+    /// </summary>
+    public double MinMdlCompressionGainRatio { get; set; } = 0.35;
+
+    /// <summary>
+    /// Optional pluggable <see cref="ITokenSurprisalScorer"/> for MDL reranking (defaults to <see cref="AdaptiveMarkovSurprisalScorer.Default"/>).
+    /// </summary>
+    public ITokenSurprisalScorer? SurprisalScorer { get; set; }
 }
 
 /// <summary>
@@ -535,6 +553,8 @@ public sealed class GraphRagEngine : IDisposable
             swGraph.Stop();
 
             // 4. Hybrid Graph-Dense Joint Scoring via HippoRAG Personalized PageRank over in-memory contiguous CSR spans
+            bool useMdlReranking = options?.EnableMdlReranking ?? false;
+            int rrfFetchK = useMdlReranking ? Math.Max(topK * 4, 16) : topK;
             List<HybridGraphScorer.ScoredChunk> scoredChunks;
             if (topK > 0)
             {
@@ -549,7 +569,7 @@ public sealed class GraphRagEngine : IDisposable
                         denseWeight: 0.5f,
                         kSmoothing: 60,
                         graphCandidateIds: graphCandidateIds,
-                        maxResults: topK)
+                        maxResults: rrfFetchK)
                     : HybridGraphScorer.ScoreAndRerank(
                         rawVectorResults,
                         resolvedQueryEntitySet,
@@ -560,7 +580,16 @@ public sealed class GraphRagEngine : IDisposable
                         denseWeight: 0.5f,
                         kSmoothing: 60,
                         graphCandidateIds: graphCandidateIds,
-                        maxResults: topK);
+                        maxResults: rrfFetchK);
+
+                if (useMdlReranking && scoredChunks.Count > 1)
+                {
+                    scoredChunks = MdlInformationGainReranker.DeduplicateAndRerank(
+                        scoredChunks,
+                        topK,
+                        options!.SurprisalScorer,
+                        options.MinMdlCompressionGainRatio);
+                }
             }
             else
             {
