@@ -4,33 +4,24 @@
 
 [![CI](https://github.com/ian-cowley/Glacier.Rag/actions/workflows/publish-nuget.yml/badge.svg)](https://github.com/ian-cowley/Glacier.Rag/actions/workflows/publish-nuget.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0891b2.svg)](LICENSE)
-![.NET 10+](https://img.shields.io/badge/.NET-10%2B-512bd4.svg)
-![NativeAOT](https://img.shields.io/badge/NativeAOT-Compatible-brightgreen.svg)
+[![.NET 10+](https://img.shields.io/badge/.NET-10%2B-512bd4.svg)](https://dotnet.microsoft.com/)
+[![Native AOT](https://img.shields.io/badge/Native%20AOT-Ready-brightgreen.svg)](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)
 [![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
+[![Glacier Ecosystem](https://img.shields.io/badge/Glacier-Ecosystem-06b6d4.svg)](https://github.com/ian-cowley/Glacier.Ecosystem)
 
-`Glacier.Rag` is an in-process GraphRAG library for .NET 10+. It stores dense semantic embeddings (`Glacier.Vector`), extracted entity graphs (`Glacier.Graph`), and local language model sessions (`Glacier.Inference`) inside one memory space—with no external vector database or graph service required.
+`Glacier.Rag` brings hybrid vector and knowledge-graph retrieval into a single `.NET 10+` process—combining dense semantic search (`Glacier.Vector`), entity graph traversal (`Glacier.Graph`), and local GGUF answer synthesis (`Glacier.Inference`) with no external vector database or graph service to host.
 
----
+When a document is ingested, `DocumentChunker` splits along paragraph and sentence boundaries, `EntityExtractor` captures entities and typed triplets via SIMD scans, and `HybridGraphScorer` fuses HNSW cosine similarity with cached `InMemoryCsrGraph` Personalized PageRank (HippoRAG) and Reciprocal Rank Fusion. HTTP embedding calls execute outside `_rwLock` so remote I/O never stalls concurrent readers, and `PromptSanitizer` escapes model control tokens before prompt assembly.
 
-## Install
+![Glacier.Rag Overview](assets/overview.jpg)
+
+## Quick Start
 
 ```bash
 dotnet add package Glacier.Rag
 ```
 
-Or build from source:
-
-```bash
-git clone https://github.com/ian-cowley/Glacier.Rag.git
-cd Glacier.Rag
-dotnet test Glacier.Rag.slnx -c Release
-```
-
----
-
-## Quick Start
-
-Index documents and retrieve hybrid vector + knowledge-graph context:
+Index specifications and retrieve hybrid vector + graph context offline (`FastHashEmbeddingModel`) or via an OpenAI-compatible `/v1/embeddings` endpoint:
 
 ```csharp
 using Glacier.Rag.Embeddings;
@@ -56,64 +47,47 @@ foreach (var rel in result.GraphRelations)
 string prompt = rag.BuildAugmentedPrompt("How does CustomerRecord stream data?", result);
 ```
 
-To index and query asynchronously against a local or remote OpenAI-compatible `/v1/embeddings` endpoint (such as AMD XDNA 2 NPU sidecars):
+## Capabilities & Highlights
 
-```csharp
-using var embedder = await OpenAiEmbeddingModel.CreateAutoAsync(
-    baseUrl: "http://127.0.0.1:52625",
-    modelId: "embeddinggemma");
-
-using var rag = new GraphRagEngine(embedder);
-await rag.IndexDocumentAsync("SPEC-AUTH", authSpecText);
-var res = await rag.RetrieveAsync("How are tenant claims extracted?");
-```
-
----
-
-## What You Can Do
-
-- **Unified Vector + Graph Indexing:** `GraphRagEngine.IndexDocument` / `IndexDocumentAsync` split text with sentence/paragraph awareness (`DocumentChunker`), store embeddings in an in-memory `HnswVectorIndex`, and record extracted entities and relationships (`EntityExtractor`) into a `GraphStore`.
-- **Four Pluggable Embedding Backends:** Choose between sub-microsecond lexical hashing (`FastHashEmbeddingModel`), SIMD linear projection (`LinearProjectionEmbeddingModel`), local GGUF embeddings via `Glacier.Inference` (`GlacierInferenceEmbeddingModel`), or HTTP batch embeddings via `OpenAiEmbeddingModel`.
-- **HippoRAG PPR Hybrid Reranking:** Combine dense HNSW cosine similarity, cached CSR knowledge-graph Personalized PageRank (`HybridGraphScorer.ScoreAndRerankHippoRag`), and Reciprocal Rank Fusion (RRF).
-- **Prompt Sanitization & Streaming Synthesis:** Escape LLM control tokens automatically (`BuildAugmentedPrompt`) and stream grounded answers in-process with `GraphRagEngine.AskAsync(query, inferenceSession, ...)`.
-
----
-
-## Platform & Compatibility
-
-- **Runtime:** .NET 10 (`net10.0`), Native AOT compatible (`IsAotCompatible=true`).
-- **SIMD Acceleration:** AVX-512F, AVX2/FMA, and `Vector128` intrinsics for L2 normalization and GEMV projections (`SimdEmbeddingMath`, `LinearProjectionEmbeddingModel`).
-- **Cross-Platform:** Tested on Windows and Linux x64 in GitHub Actions CI.
-
----
+- **Unified Vector + Graph Indexing:** `GraphRagEngine` splits text cleanly (`DocumentChunker`), stores vectors in `HnswVectorIndex`, and populates `GraphStore` entities and relations (`IMPLEMENTS`, `DEPENDS_ON`, `STREAMS_FROM`, `VALIDATES`, `ROUTES_TO`).
+- **Four Embedding Backends (`IEmbeddingModel`):** Switch between `0 B`-alloc `FastHashEmbeddingModel` (`627.8 ns`), AVX-512 `LinearProjectionEmbeddingModel`, local GGUF `GlacierInferenceEmbeddingModel`, and `OpenAiEmbeddingModel` (auto-probing NPU sidecars).
+- **HippoRAG PPR + RRF Reranking:** Surface multi-hop connected chunks alongside dense semantic matches via cached `InMemoryCsrGraph` snapshots (`86.47 us` on 2,000 nodes).
+- **Prompt Escaping & Synthesis:** Strip injected control tokens (`PromptSanitizer`) and stream grounded answers in-process with `GraphRagEngine.AskAsync`.
 
 ## Benchmarks
 
-Measured on a Ryzen AI 9 HX 370 (Zen 5 AVX-512, Windows 11, .NET 10 `Release`). See [docs/benchmarks.md](docs/benchmarks.md) for methodology and full results.
+Measured on AMD Ryzen AI 9 HX 370 (Windows 11, `.NET 10` Release):
 
 | Component | Workload | Latency | Allocation |
 | :--- | :--- | ---: | ---: |
-| `FastHashEmbeddingModel` (384D) | Fused FNV-1a token/trigram hash + L2 norm | 627.8 ns (2.08x vs baseline) | 0 B |
-| `LinearProjectionEmbeddingModel` (1536->384) | 4-row register-tiled AVX-512 GEMV | 22.64 us (1.14x) | 0 B |
-| `DocumentChunker.ChunkText` | ~100 KB spec (275 chunks, overlap 64) | 40.76 us (2.08x) | 315.8 KB |
-| `EntityExtractor.Extract` | 50 paragraphs (246 entities, 213 triplets) | 47.67 us (1.67x) | 61.4 KB (2.94x less) |
-| `HybridGraphScorer.ScoreAndRerankHippoRag` | 2,000-node CSR PPR + RRF, Top 5 | 86.47 us (2.14x) | 5.6 KB (4.64x less) |
-| `GraphRagEngine.IndexDocument` | 500 multi-entity documents (384D) | 9,618 docs/s (51.99 ms) | 1,201.0 KB |
-| `GraphRagEngine.Retrieve` | 2,000-doc corpus, Top 5, 2 hops | 59.27 us (1.35x) | 17.9 KB |
+| `FastHashEmbeddingModel` (384D) | Fused FNV-1a token/trigram hash + L2 norm | `627.8 ns` (`2.08x`) | `0 B` |
+| `LinearProjectionEmbeddingModel` (1536->384) | 4-row register-tiled AVX-512 GEMV | `22.64 us` (`1.14x`) | `0 B` |
+| `HybridGraphScorer.ScoreAndRerankHippoRag` | 2,000-node CSR PPR + RRF, Top 5 | `86.47 us` (`2.14x`) | `5.6 KB` |
+| `GraphRagEngine.IndexDocument` | 500 multi-entity docs (384D) | `51.99 ms` (`9,618 docs/s`) | `1,201.0 KB` |
+| `GraphRagEngine.Retrieve` | 2,000-doc corpus, Top 5, 2 hops | `59.27 us` (`1.35x`) | `17.9 KB` |
 
----
+## Go Deeper
 
-## Documentation
+- [Getting Started Tutorial](docs/tutorials/01_getting_started.md) — Index and query your first hybrid GraphRAG store
+- [User Manual](docs/manual.md) — Sync/async `GraphRagEngine`, `RagOptions`, all 4 embedding backends, and `AskAsync`
+- [Architecture](docs/architecture.md) — Dual HNSW + CSR layout, `InMemoryCsrGraph` caching, HippoRAG PPR, and locking
+- [Benchmarks](docs/benchmarks.md) — Baseline vs. optimized latencies and implementation notes
+- [Sample Demo](samples/Glacier.Rag.Demo/Program.cs) · [Changelog](CHANGELOG.md)
 
-- [Benchmarks](docs/benchmarks.md) — Hardware methodology, before/after table, and kernel trade-offs
-- [User Manual](docs/manual.md) — Sync/async `GraphRagEngine`, `RagOptions`, chunking, entity extraction, all 4 embedding models, and `AskAsync`
-- [Architecture](docs/architecture.md) — Dual HNSW + CSR graph layout, cached `InMemoryCsrGraph` snapshots, HippoRAG PPR scoring, and concurrency model
-- [Changelog](CHANGELOG.md) — Release history from `v1.0.2` through `v1.4.6`
+## Part of the Glacier Ecosystem
 
----
+`Glacier.Rag` composes four core packages from the **[Glacier Ecosystem](https://github.com/ian-cowley/Glacier.Ecosystem)** inside one address space:
 
-## License & Credits
+- [Glacier.Vector](https://github.com/ian-cowley/Glacier.Vector) — SIMD HNSW and exact vector storage backing chunk retrieval
+- [Glacier.Graph](https://github.com/ian-cowley/Glacier.Graph) — Forward-Star and CSR Personalized PageRank engine
+- [Glacier.Inference](https://github.com/ian-cowley/Glacier.Inference) — Local GGUF embedding and streaming synthesis engine
+- [Glacier.Bundle](https://github.com/ian-cowley/Glacier.Bundle) — Token-budgeted prompt compiler across tables, graphs, vectors, and Markdown trees
 
-Licensed under the [MIT License](LICENSE).
+## Credits & Support
 
-Developed by Ian Cowley, Antigravity (Google DeepMind) and Claude.
+Created by **Ian Cowley** — **[Glacier Software](https://glaciersoftware.dev/)** · Developed with Antigravity (Google DeepMind) and Claude · [MIT License](LICENSE)
+
+- **Website & Docs:** [glaciersoftware.dev](https://glaciersoftware.dev/)
+- **All Repositories:** [github.com/ian-cowley](https://github.com/ian-cowley)
+- **GitHub Sponsors:** [github.com/sponsors/ian-cowley](https://github.com/sponsors/ian-cowley)
+- **Buy Me a Coffee:** [buymeacoffee.com/glaciersoftware](https://buymeacoffee.com/glaciersoftware)

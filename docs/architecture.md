@@ -7,6 +7,16 @@
 ## Hybrid Retrieval Pipeline
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {
+  'background': '#0f1014',
+  'primaryColor': '#181a20',
+  'primaryTextColor': '#e5e7eb',
+  'primaryBorderColor': '#06b6d4',
+  'lineColor': '#8b93a3',
+  'secondaryColor': '#131419',
+  'tertiaryColor': '#1e2028',
+  'fontFamily': 'Inter, Segoe UI, sans-serif'
+}}}%%
 flowchart LR
     Doc["Document Text"] --> Chunk["DocumentChunker (512 chars / 64 overlap)"]
     Chunk --> Emb["IEmbeddingModel (Hash / GGUF / Linear / HTTP)"]
@@ -43,7 +53,7 @@ flowchart LR
 
 - `_rwLock` (`ReaderWriterLockSlim` with recursion support) lets unbounded concurrent `Retrieve` / `RetrieveAsync` readers execute while serializing `IndexDocument` mutations.
 - Asynchronous HTTP calls in `IndexDocumentAsync` and `RetrieveAsync` (`OpenAiEmbeddingModel.GenerateEmbeddingsAsync` / `GenerateEmbeddingAsync`) execute **outside** the write/read lock so network I/O never starves local queries or writers.
-- Lock-free sign-bit gating on `_activeOps` ensures `Dispose()` waits for in-flight operations to drain before freeing native/pooled vector and graph storage.
+- Lock-free sign-bit gating on `_activeOps` makes `Dispose()` wait for in-flight operations to drain before freeing native/pooled vector and graph storage.
 
 ### 4. Defense-in-Depth Prompt Escaping (`PromptSanitizer`)
 
