@@ -81,6 +81,7 @@ Measured on AMD Ryzen AI 9 HX 370 (Windows 11, `.NET 10` Release):
 - [Glacier.Vector](https://github.com/ian-cowley/Glacier.Vector) — SIMD HNSW and exact vector storage backing chunk retrieval
 - [Glacier.Graph](https://github.com/ian-cowley/Glacier.Graph) — Forward-Star and CSR Personalized PageRank engine
 - [Glacier.Inference](https://github.com/ian-cowley/Glacier.Inference) — Local GGUF embedding and streaming synthesis engine
+- [Glacier.Pdf](https://github.com/ian-cowley/Glacier.Pdf) — Extracts, visually recovers, and sanitizes PDF/HTML documents before GraphRAG indexing
 - [Glacier.Bundle](https://github.com/ian-cowley/Glacier.Bundle) — Token-budgeted prompt compiler across tables, graphs, vectors, and Markdown trees
 
 ## Credits & Support
