@@ -47,6 +47,47 @@ public sealed class RagOptions
 }
 
 /// <summary>
+/// Supported non-text media modalities indexed inside <see cref="GraphRagEngine"/>.
+/// </summary>
+public enum MediaAssetKind
+{
+    Image = 0,
+    Audio = 1,
+    Video = 2
+}
+
+/// <summary>
+/// Describes a multimodal asset (RGB24 image, 16 kHz mono audio, or RGB24 video frames)
+/// to be embedded and linked into the unified HNSW vector index and CSR knowledge graph.
+/// </summary>
+public sealed class MediaAssetInput
+{
+    public required string AssetId { get; init; }
+    public required MediaAssetKind Kind { get; init; }
+    public string? Caption { get; init; }
+    public byte[]? RgbPixels { get; init; }
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public float[]? Pcm16kMono { get; init; }
+    public IReadOnlyList<byte[]>? VideoFramesRgb { get; init; }
+    public IDictionary<string, string>? Metadata { get; init; }
+}
+
+/// <summary>
+/// Cross-modal query payload supporting text, image, audio, video, or fused text + media retrieval.
+/// </summary>
+public sealed class MultimodalQuery
+{
+    public string? Text { get; init; }
+    public byte[]? ImageRgbPixels { get; init; }
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public float[]? AudioPcm16kMono { get; init; }
+    public IReadOnlyList<byte[]>? VideoFramesRgb { get; init; }
+    public MediaAssetKind? FilterModality { get; init; }
+}
+
+/// <summary>
 /// High-throughput in-process GraphRAG engine integrating in-memory contiguous CSR Graph (Glacier.Graph),
 /// HNSW Vector Search (Glacier.Vector), and streaming native inference (Glacier.Inference) in the same memory space.
 /// Synchronized with reader-writer locking to allow unbounded concurrent retrieval queries.
@@ -314,6 +355,239 @@ public sealed class GraphRagEngine : IDisposable
         return chunks.Count;
     }
 
+    /// <summary>
+    /// Embeds and indexes an image, 16 kHz mono audio clip, or RGB24 video frame sequence into both
+    /// the unified HNSW vector index and the CSR knowledge graph using <see cref="IMultimodalEmbeddingModel"/>.
+    /// </summary>
+    public string IndexMediaAsset(MediaAssetInput asset)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        ArgumentNullException.ThrowIfNull(asset);
+        ArgumentException.ThrowIfNullOrWhiteSpace(asset.AssetId);
+
+        if (_embeddingModel is not IMultimodalEmbeddingModel mm)
+        {
+            throw new NotSupportedException(
+                $"Indexing multimodal asset '{asset.AssetId}' requires an {nameof(IMultimodalEmbeddingModel)}, " +
+                $"but engine is configured with '{_embeddingModel.GetType().Name}'.");
+        }
+
+        int dims = _embeddingModel.Dimensions;
+        float[] rented = ArrayPool<float>.Shared.Rent(dims);
+        try
+        {
+            Span<float> emb = rented.AsSpan(0, dims);
+            switch (asset.Kind)
+            {
+                case MediaAssetKind.Image:
+                    if (asset.RgbPixels == null || asset.Width <= 0 || asset.Height <= 0)
+                        throw new ArgumentException("Image asset requires non-null RgbPixels and positive Width/Height.", nameof(asset));
+                    mm.GenerateImageEmbedding(asset.RgbPixels, asset.Width, asset.Height, emb);
+                    break;
+
+                case MediaAssetKind.Audio:
+                    if (asset.Pcm16kMono == null || asset.Pcm16kMono.Length == 0)
+                        throw new ArgumentException("Audio asset requires non-empty 16 kHz mono Pcm16kMono samples.", nameof(asset));
+                    mm.GenerateAudioEmbedding(asset.Pcm16kMono, emb);
+                    break;
+
+                case MediaAssetKind.Video:
+                    if (asset.VideoFramesRgb == null || asset.VideoFramesRgb.Count == 0 || asset.Width <= 0 || asset.Height <= 0)
+                        throw new ArgumentException("Video asset requires non-empty VideoFramesRgb and positive Width/Height.", nameof(asset));
+                    mm.GenerateVideoEmbedding(asset.VideoFramesRgb, asset.Width, asset.Height, emb);
+                    break;
+
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(asset), $"Unsupported media kind: {asset.Kind}.");
+            }
+
+            return IndexPrecomputedMediaAsset(asset.AssetId, asset.Kind, emb, asset.Caption, asset.Metadata);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rented);
+        }
+    }
+
+    /// <summary>
+    /// Indexes a multimodal asset whose embedding vector has already been computed (e.g. via PlatoKey or external encoder)
+    /// into the unified HNSW vector index and CSR knowledge graph.
+    /// </summary>
+    public string IndexPrecomputedMediaAsset(
+        string assetId,
+        MediaAssetKind kind,
+        ReadOnlySpan<float> embedding,
+        string? caption = null,
+        IDictionary<string, string>? metadata = null)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(assetId);
+        if (embedding.Length != _embeddingModel.Dimensions)
+        {
+            throw new ArgumentException(
+                $"Embedding dimension ({embedding.Length}) must match engine dimension ({_embeddingModel.Dimensions}).",
+                nameof(embedding));
+        }
+
+        string modality = kind.ToString().ToLowerInvariant();
+        string chunkId = $"{assetId}_media";
+        string content = string.IsNullOrWhiteSpace(caption)
+            ? $"[MEDIA:{modality}:{assetId}]"
+            : $"[MEDIA:{modality}:{assetId}] {caption.Trim()}";
+
+        var chunk = new DocumentChunk
+        {
+            ChunkId = chunkId,
+            DocumentId = assetId,
+            ChunkIndex = 0,
+            Content = content,
+            StartChar = 0,
+            EndChar = content.Length
+        };
+        chunk.Metadata["modality"] = modality;
+        chunk.Metadata["asset_id"] = assetId;
+        if (metadata != null)
+        {
+            foreach (var kv in metadata)
+                chunk.Metadata[kv.Key] = kv.Value;
+        }
+
+        EnterWriteLockSafe();
+        try
+        {
+            _vectorIndex.Add(embedding, chunkId);
+            IndexChunkGraphAndMetadata(assetId, chunk);
+
+            _graphStore.AddNode(assetId, assetId);
+            AddCanonicalEntity(assetId);
+            if (!_entityToChunkIds.TryGetValue(assetId, out var assetChunks))
+            {
+                assetChunks = new List<string>(2);
+                _entityToChunkIds[assetId] = assetChunks;
+            }
+            if (!assetChunks.Contains(chunkId))
+                assetChunks.Add(chunkId);
+
+            if (_docEntities.TryGetValue(chunkId, out var extracted))
+            {
+                for (int i = 0; i < extracted.Count; i++)
+                {
+                    if (!StringComparer.OrdinalIgnoreCase.Equals(extracted[i], assetId))
+                    {
+                        _graphStore.AddEdge(assetId, extracted[i], $"depicts_{modality}");
+                    }
+                }
+            }
+
+            Volatile.Write(ref _csrSnapshot, null);
+        }
+        finally
+        {
+            ExitWriteLockSafe();
+        }
+
+        return chunkId;
+    }
+
+    /// <summary>
+    /// Executes cross-modal Text &lt;-&gt; Image &lt;-&gt; Audio &lt;-&gt; Video hybrid retrieval over the unified
+    /// HNSW vector index and CSR knowledge graph. Supports single-modality queries and fused Text + Media queries.
+    /// </summary>
+    public HybridRetrievalResult RetrieveMultimodal(MultimodalQuery query, RagOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        ArgumentNullException.ThrowIfNull(query);
+
+        bool hasImage = query.ImageRgbPixels != null;
+        bool hasAudio = query.AudioPcm16kMono != null && query.AudioPcm16kMono.Length > 0;
+        bool hasVideo = query.VideoFramesRgb != null && query.VideoFramesRgb.Count > 0;
+        bool hasText = !string.IsNullOrWhiteSpace(query.Text);
+
+        if (!hasImage && !hasAudio && !hasVideo && !hasText)
+            throw new ArgumentException("MultimodalQuery must specify at least one of Text, ImageRgbPixels, AudioPcm16kMono, or VideoFramesRgb.", nameof(query));
+
+        int dims = _embeddingModel.Dimensions;
+        float[] rentedAccum = ArrayPool<float>.Shared.Rent(dims);
+        float[] rentedTmp = ArrayPool<float>.Shared.Rent(dims);
+        try
+        {
+            Span<float> accum = rentedAccum.AsSpan(0, dims);
+            Span<float> tmp = rentedTmp.AsSpan(0, dims);
+            accum.Clear();
+            int components = 0;
+
+            if (hasImage || hasAudio || hasVideo)
+            {
+                if (_embeddingModel is not IMultimodalEmbeddingModel mm)
+                {
+                    throw new NotSupportedException(
+                        $"Non-text multimodal query requires an {nameof(IMultimodalEmbeddingModel)}, " +
+                        $"but engine is configured with '{_embeddingModel.GetType().Name}'.");
+                }
+
+                if (hasImage)
+                {
+                    if (query.Width <= 0 || query.Height <= 0)
+                        throw new ArgumentException("Image query requires positive Width and Height.", nameof(query));
+                    mm.GenerateImageEmbedding(query.ImageRgbPixels!, query.Width, query.Height, tmp);
+                    AddNormalizedComponent(accum, tmp);
+                    components++;
+                }
+
+                if (hasAudio)
+                {
+                    mm.GenerateAudioEmbedding(query.AudioPcm16kMono!, tmp);
+                    AddNormalizedComponent(accum, tmp);
+                    components++;
+                }
+
+                if (hasVideo)
+                {
+                    if (query.Width <= 0 || query.Height <= 0)
+                        throw new ArgumentException("Video query requires positive Width and Height.", nameof(query));
+                    mm.GenerateVideoEmbedding(query.VideoFramesRgb!, query.Width, query.Height, tmp);
+                    AddNormalizedComponent(accum, tmp);
+                    components++;
+                }
+            }
+
+            if (hasText)
+            {
+                _embeddingModel.GenerateEmbedding(query.Text!, tmp);
+                AddNormalizedComponent(accum, tmp);
+                components++;
+            }
+
+            if (components > 1)
+            {
+                double normSq = 0.0;
+                for (int i = 0; i < dims; i++) normSq += (double)accum[i] * accum[i];
+                if (normSq > 1e-12)
+                {
+                    float inv = (float)(1.0 / Math.Sqrt(normSq));
+                    for (int i = 0; i < dims; i++) accum[i] *= inv;
+                }
+            }
+
+            string queryLabel = hasText
+                ? query.Text!
+                : (hasImage ? "[image-query]" : hasVideo ? "[video-query]" : "[audio-query]");
+
+            return RetrieveWithQueryEmbedding(queryLabel, accum, options, query.FilterModality);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rentedAccum);
+            ArrayPool<float>.Shared.Return(rentedTmp);
+        }
+    }
+
+    private static void AddNormalizedComponent(Span<float> accum, ReadOnlySpan<float> component)
+    {
+        for (int i = 0; i < accum.Length; i++)
+            accum[i] += component[i];
+    }
+
     private void IndexChunkGraphAndMetadata(string docId, DocumentChunk chunk)
     {
         _chunksById[chunk.ChunkId] = chunk;
@@ -440,16 +714,21 @@ public sealed class GraphRagEngine : IDisposable
         return RetrieveWithQueryEmbedding(query, queryEmb is null ? ReadOnlySpan<float>.Empty : queryEmb, options);
     }
 
-    private HybridRetrievalResult RetrieveWithQueryEmbedding(string query, ReadOnlySpan<float> queryEmb, RagOptions? options)
+    private HybridRetrievalResult RetrieveWithQueryEmbedding(
+        string query,
+        ReadOnlySpan<float> queryEmb,
+        RagOptions? options,
+        MediaAssetKind? filterModality = null)
     {
         int topK = options?.TopK ?? 3;
         int maxHops = options?.MaxGraphHops ?? 2;
         float minSimilarity = options?.MinSimilarity ?? 0.0f;
+        string? modalityFilterName = filterModality?.ToString().ToLowerInvariant();
 
         EnterReadLockSafe();
         try
         {
-            // 1. Dense HNSW Vector Search (oversampled 4x before RRF) + MinSimilarity filtering
+            // 1. Dense HNSW Vector Search (oversampled 4x before RRF, or full scan cap when modality filtering) + MinSimilarity filtering
             var swVec = Stopwatch.StartNew();
             SearchResult[] rawVectorResults;
             int indexedCount = _vectorIndex.Count;
@@ -459,18 +738,28 @@ public sealed class GraphRagEngine : IDisposable
             }
             else
             {
-                int denseFetchK = (int)Math.Min((long)topK * 4L, indexedCount);
+                long multiplier = modalityFilterName != null ? 16L : 4L;
+                int denseFetchK = (int)Math.Min((long)topK * multiplier, indexedCount);
                 int efSearch = (int)Math.Min(Math.Max(64L, (long)denseFetchK * 2L), int.MaxValue);
                 var candidates = _vectorIndex.Search(queryEmb, denseFetchK, efSearch);
-                if (minSimilarity > 0.0f)
+                if (minSimilarity > 0.0f || modalityFilterName != null)
                 {
                     var filtered = new List<SearchResult>(candidates.Length);
                     for (int i = 0; i < candidates.Length; i++)
                     {
-                        if (candidates[i].Score >= minSimilarity)
+                        if (candidates[i].Score < minSimilarity) continue;
+                        if (modalityFilterName != null)
                         {
-                            filtered.Add(candidates[i]);
+                            string? cid = candidates[i].Metadata;
+                            if (cid == null ||
+                                !_chunksById.TryGetValue(cid, out var chunk) ||
+                                !chunk.Metadata.TryGetValue("modality", out var m) ||
+                                !StringComparer.OrdinalIgnoreCase.Equals(m, modalityFilterName))
+                            {
+                                continue;
+                            }
                         }
+                        filtered.Add(candidates[i]);
                     }
                     rawVectorResults = filtered.ToArray();
                 }
@@ -539,9 +828,17 @@ public sealed class GraphRagEngine : IDisposable
                         {
                             for (int i = 0; i < linkedChunks.Count; i++)
                             {
-                                if (seenChunkIds.Add(linkedChunks[i]))
+                                string cid = linkedChunks[i];
+                                if (modalityFilterName != null &&
+                                    (!_chunksById.TryGetValue(cid, out var cInfo) ||
+                                     !cInfo.Metadata.TryGetValue("modality", out var m) ||
+                                     !StringComparer.OrdinalIgnoreCase.Equals(m, modalityFilterName)))
                                 {
-                                    graphCandidateIds.Add(linkedChunks[i]);
+                                    continue;
+                                }
+                                if (seenChunkIds.Add(cid))
+                                {
+                                    graphCandidateIds.Add(cid);
                                     if (graphCandidateIds.Count >= maxGraphCandidates) break;
                                 }
                             }

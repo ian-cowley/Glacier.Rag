@@ -2,6 +2,18 @@
 
 All notable changes to `Glacier.Rag` are documented here.
 
+## v1.6.0 (2026-12-14)
+
+- **Multimodal GraphRAG (`IMultimodalEmbeddingModel`, `EmbeddingGemma2RagAdapter`, `GraphRagEngine`):**
+  - Added `IMultimodalEmbeddingModel` extending `IEmbeddingModel` with unified-space RGB24 image, 16 kHz mono PCM audio, and multi-frame RGB24 video embeddings (`GenerateImageEmbedding`, `GenerateAudioEmbedding`, `GenerateVideoEmbedding`) plus `SupportedDimensions`.
+  - Added zero-new-dependency `EmbeddingGemma2RagAdapter` wrapping `Glacier.Inference.Embedding.EmbeddingGemma2Model` (and optional `mmproj` projector) with Matryoshka truncation (`768 | 512 | 256 | 128`) and in-place L2 re-normalization (`TruncateAndRenormalize`).
+  - Added `GraphRagEngine.IndexMediaAsset(MediaAssetInput)` and `GraphRagEngine.RetrieveMultimodal(MultimodalQuery, RagOptions?)` supporting `MediaAssetKind` (`Image`, `Audio`, `Video`), optional `FilterModality` oversampled HNSW filtering (`16x`), fused text + media query vectors, and caption entity/triplet linking in `GraphStore`.
+  - Verified live on `embeddinggemma-2-Q8_0.gguf` + `mmproj-embeddinggemma-2-Q8_0.gguf` at `256d` (`ImageTop1 = 1.0000`, `AudioTop1 = 1.0000`, `Text->ImageTop1 = 0.7395`; `91/91` tests passing).
+- **Loopback Proxy Isolation (`OpenAiEmbeddingModel`):**
+  - Bypassed `HTTP_PROXY` automatically for loopback targets (`localhost`, `127.0.0.1`, `::1`) when callers do not pass a custom `HttpClient`.
+- **Dependencies:**
+  - Aligned `Glacier.Inference` package dependency to `1.15.0`.
+
 ## v1.5.1 (2026-12-09)
 
 - Aligned `Glacier.Inference` package dependency to `1.13.1`.

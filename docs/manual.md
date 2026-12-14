@@ -146,7 +146,7 @@ using var projected = new LinearProjectionEmbeddingModel(
 
 ### `OpenAiEmbeddingModel`
 
-NativeAOT-compatible client targeting any OpenAI-compatible `POST /v1/embeddings` endpoint (local NPU servers such as FastFlowLM / Lemonade or remote REST endpoints):
+NativeAOT-compatible client targeting any OpenAI-compatible `POST /v1/embeddings` endpoint (local NPU servers such as FastFlowLM / Lemonade, local `Glacier.Serve` instances, or remote REST endpoints). When no custom `HttpClient` is passed, `OpenAiEmbeddingModel` automatically disables `UseProxy` for loopback URIs (`localhost`, `127.0.0.1`, `::1`) so corporate or shell `HTTP_PROXY` settings cannot break local calls:
 
 ```csharp
 // Auto-probe embedding dimensionality from the endpoint
@@ -163,3 +163,60 @@ int dims = await OpenAiEmbeddingModel.ProbeDimensionsAsync("http://127.0.0.1:526
 var direct = new OpenAiEmbeddingModel("http://127.0.0.1:8000", "embeddinggemma", dimensions: 768);
 float[][] batch = await direct.GenerateEmbeddingsAsync(inputs, maxBatchSize: 64);
 ```
+
+### `EmbeddingGemma2RagAdapter` (`IMultimodalEmbeddingModel`)
+
+Zero-new-dependency multimodal backend wrapping `Glacier.Inference.Embedding.EmbeddingGemma2Model` and its optional `mmproj` projector with Matryoshka dimension selection (`768`, `512`, `256`, or `128`):
+
+```csharp
+using Glacier.Inference.Embedding;
+using Glacier.Rag.Embeddings;
+using Glacier.Rag.Engine;
+
+using var adapter = EmbeddingGemma2RagAdapter.Load(
+    modelPath: "embeddinggemma-2-Q8_0.gguf",
+    mmprojPath: "mmproj-embeddinggemma-2-Q8_0.gguf",
+    dimensions: 256,
+    options: new EmbeddingGemma2Options { Device = EmbeddingDevice.Cpu });
+
+using var rag = new GraphRagEngine(adapter);
+```
+
+Use `EmbeddingGemma2RagAdapter.TruncateAndRenormalize(fullVector, subVector)` to down-project cached 768D vectors to 512D, 256D, or 128D while preserving unit L2 norm.
+
+---
+
+## 5. Multimodal GraphRAG (`IndexMediaAsset` & `RetrieveMultimodal`)
+
+When `GraphRagEngine` is constructed with an `IMultimodalEmbeddingModel`, images (`MediaAssetKind.Image`), 16 kHz mono FP32 PCM audio (`MediaAssetKind.Audio`), and multi-frame RGB24 video (`MediaAssetKind.Video`) share the same HNSW index and CSR knowledge graph as text chunks:
+
+```csharp
+string imgChunkId = rag.IndexMediaAsset(new MediaAssetInput
+{
+    AssetId = "img_red_01",
+    Kind = MediaAssetKind.Image,
+    Caption = "Crimson red square observed by GlacierLab",
+    RgbPixels = rgb24Bytes,
+    Width = 48,
+    Height = 48
+});
+
+string audioChunkId = rag.IndexMediaAsset(new MediaAssetInput
+{
+    AssetId = "aud_440hz",
+    Kind = MediaAssetKind.Audio,
+    Caption = "Pure 440 Hz tuning tone",
+    Pcm16kMono = pcm16kMonoSamples
+});
+
+// Cross-modal Text -> Image query filtered strictly to indexed image assets
+HybridRetrievalResult hits = rag.RetrieveMultimodal(
+    new MultimodalQuery
+    {
+        Text = "bright red square",
+        FilterModality = MediaAssetKind.Image
+    },
+    new RagOptions { TopK = 2 });
+```
+
+`MultimodalQuery` accepts any combination of `Text`, `ImageRgbPixels` (`Width` + `Height`), `AudioPcm16kMono`, and `VideoFramesRgb`. When multiple fields are populated, `GraphRagEngine` sums the normalized per-modality vectors and L2-renormalizes the fused query vector before HNSW search and graph expansion. Calling `IndexMediaAsset` on an engine backed by a text-only `IEmbeddingModel` throws `NotSupportedException`.

@@ -12,8 +12,8 @@
 
     <!-- NuGet Package Properties -->
     <PackageId>Glacier.Rag</PackageId>
-    <Version>1.5.1</Version>
-    <PackageReleaseNotes>v1.5.1: Aligned Glacier.Inference 1.13.1 dependency (Vulkan/RDNA3.5 Loom-inspired decode and speculative policy upgrades).</PackageReleaseNotes>
+    <Version>1.6.0</Version>
+    <PackageReleaseNotes>v1.6.0: Added zero-new-dependency Multimodal GraphRAG (IMultimodalEmbeddingModel, EmbeddingGemma2RagAdapter with 768/512/256/128 Matryoshka truncation, GraphRagEngine.IndexMediaAsset and RetrieveMultimodal cross-modal indexing/filtering), OpenAiEmbeddingModel loopback proxy bypass, and aligned Glacier.Inference 1.15.0.</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
     <Description>Pure C# .NET 10 in-process GraphRAG engine. Unifies dense SIMD vector search (Glacier.Vector) and zero-allocation CSR knowledge graph traversal (Glacier.Graph) directly with native LLM inference (Glacier.Inference) in a single memory space. Replaces Python LangChain, LlamaIndex, Chroma, and Neo4j.</Description>
