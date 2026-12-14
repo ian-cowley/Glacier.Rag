@@ -50,8 +50,9 @@ string prompt = rag.BuildAugmentedPrompt("How does CustomerRecord stream data?",
 ## Capabilities & Highlights
 
 - **Unified Vector + Graph Indexing:** `GraphRagEngine` splits text cleanly (`DocumentChunker`), stores vectors in `HnswVectorIndex`, and populates `GraphStore` entities and relations (`IMPLEMENTS`, `DEPENDS_ON`, `STREAMS_FROM`, `VALIDATES`, `ROUTES_TO`).
-- **Four Embedding Backends (`IEmbeddingModel`):** Switch between `0 B`-alloc `FastHashEmbeddingModel` (`627.8 ns`), AVX-512 `LinearProjectionEmbeddingModel`, local GGUF `GlacierInferenceEmbeddingModel`, and `OpenAiEmbeddingModel` (auto-probing NPU sidecars).
-- **HippoRAG PPR + RRF Reranking:** Surface multi-hop connected chunks alongside dense semantic matches via cached `InMemoryCsrGraph` snapshots (`86.47 us` on 2,000 nodes).
+- **Multimodal GraphRAG (`IMultimodalEmbeddingModel`):** Index RGB24 images, 16 kHz mono audio, and multi-frame RGB24 video alongside text via `GraphRagEngine.IndexMediaAsset` and query across modalities with `GraphRagEngine.RetrieveMultimodal` (optional `FilterModality` and caption-entity graph links).
+- **Five Embedding Backends (`IEmbeddingModel`):** Switch between `0 B`-alloc `FastHashEmbeddingModel` (`627.8 ns`), AVX-512 `LinearProjectionEmbeddingModel`, local GGUF `GlacierInferenceEmbeddingModel`, Matryoshka multimodal `EmbeddingGemma2RagAdapter` (`768 | 512 | 256 | 128`), and `OpenAiEmbeddingModel` (auto-probing NPU sidecars with loopback proxy bypass).
+- **HippoRAG PPR + RRF Reranking:** Surface multi-hop connected chunks alongside dense semantic matches via cached `InMemoryCsrGraph` snapshots (`86.47 us` on 2,000 nodes), plus opt-in MDL marginal-information-gain reranking (`MdlInformationGainReranker`).
 - **Prompt Escaping & Synthesis:** Strip injected control tokens (`PromptSanitizer`) and stream grounded answers in-process with `GraphRagEngine.AskAsync`.
 
 ## Benchmarks
@@ -65,11 +66,12 @@ Measured on AMD Ryzen AI 9 HX 370 (Windows 11, `.NET 10` Release):
 | `HybridGraphScorer.ScoreAndRerankHippoRag` | 2,000-node CSR PPR + RRF, Top 5 | `86.47 us` (`2.14x`) | `5.6 KB` |
 | `GraphRagEngine.IndexDocument` | 500 multi-entity docs (384D) | `51.99 ms` (`9,618 docs/s`) | `1,201.0 KB` |
 | `GraphRagEngine.Retrieve` | 2,000-doc corpus, Top 5, 2 hops | `59.27 us` (`1.35x`) | `17.9 KB` |
+| `EmbeddingGemma2RagAdapter` (`256d`) | Live `embeddinggemma-2-Q8_0` + `mmproj` cross-modal recall | `ImageTop1=1.0000`, `AudioTop1=1.0000`, `Text->ImageTop1=0.7395` | Unified HNSW + CSR |
 
 ## Go Deeper
 
 - [Getting Started Tutorial](docs/tutorials/01_getting_started.md) — Index and query your first hybrid GraphRAG store
-- [User Manual](docs/manual.md) — Sync/async `GraphRagEngine`, `RagOptions`, all 4 embedding backends, and `AskAsync`
+- [User Manual](docs/manual.md) — Sync/async `GraphRagEngine`, Multimodal GraphRAG, `RagOptions`, all 5 embedding backends, and `AskAsync`
 - [Architecture](docs/architecture.md) — Dual HNSW + CSR layout, `InMemoryCsrGraph` caching, HippoRAG PPR, and locking
 - [Benchmarks](docs/benchmarks.md) — Baseline vs. optimized latencies and implementation notes
 - [Sample Demo](samples/Glacier.Rag.Demo/Program.cs) · [Changelog](CHANGELOG.md)

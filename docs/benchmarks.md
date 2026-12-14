@@ -23,7 +23,19 @@ Measured on physical hardware running .NET 10 (`Release`), before and after fusi
 | `GraphRagEngine.IndexDocument` | 500 multi-entity documents (`FastHashEmbeddingModel(384)`) | 81.43 ms (6,140 docs/s) | 51.99 ms (9,618 docs/s) | 1.57x | 1,500.3 KB -> 1,201.0 KB |
 | `GraphRagEngine.Retrieve` | 2,000-doc corpus, `TopK=5`, `MaxGraphHops=2` | 80.21 us | 59.27 us | 1.35x | 19.9 KB -> 17.9 KB |
 
+## Multimodal GraphRAG Retrieval Verification (`v1.6.0`)
+
+Measured end-to-end in `MultimodalGraphRagTests.EmbeddingGemma2RagAdapter_RealLocalWeights_MultimodalGraphRagEndToEnd` on the same machine using real local `embeddinggemma-2-Q8_0.gguf` + `mmproj-embeddinggemma-2-Q8_0.gguf` weights configured at `256d` Matryoshka output (indexing text documents, 48x48 RGB images, 16 kHz mono audio, and 2-frame RGB video clips into a single `GraphRagEngine`):
+
+| Query Modality -> Target | FilterModality | Top-1 Cosine Score | Outcome |
+| :--- | :--- | ---: | :--- |
+| Image (`48x48` crimson swatch) -> Image | `MediaAssetKind.Image` | `1.0000` | Exact Top-1 hit (`img_red_media`) |
+| Audio (`16 kHz` 440 Hz tone) -> Audio | `MediaAssetKind.Audio` | `1.0000` | Exact Top-1 hit (`aud_440hz_media`) |
+| Text (`"bright red square"`) -> Image | `MediaAssetKind.Image` | `0.7395` | Cross-modal Top-1 hit (`img_red_media`) |
+
 ## Implementation Notes
+
+- **Multimodal HNSW + CSR fusion (`EmbeddingGemma2RagAdapter`, `GraphRagEngine`):** `RetrieveMultimodal` rents temporary query-accumulation spans from `ArrayPool<float>.Shared`, normalizes fused multi-modal query vectors in place, and increases HNSW oversampling from `4x` to `16x` when `FilterModality` is set so post-search modality filtering does not starve `TopK`. Matryoshka truncation (`768 -> 512 / 256 / 128`) re-normalizes vectors in FP64 accumulation to unit norm (`0.9999..1.0001`).
 
 - **Lexical hashing (`FastHashEmbeddingModel`, `SimdEmbeddingMath`):** Word tokenization, dual FNV-1a token hashing, and rolling character trigram accumulation now run in one span pass over a 128-byte ASCII separator table with Barrett `FastMod` for non-power-of-two dimensions (`384`, `768`, `1536`) and bitmasking for powers of two. Output vectors match the baseline SHA-256 checksums across dimensions `8` through `1536`. `NormalizeL2InPlace` uses 4-accumulator AVX-512/AVX2 loops to saturate dual FMA units.
 - **Entity & triplet extraction (`EntityExtractor`):** `SearchValues<string>.IndexOfAny` over 35 case-insensitive trigger phrases actually slowed 50-paragraph extraction to `174.47 us` because short phrases triggered heavy multi-pattern runtime scanning. Switching to SIMD `IndexOfAnyInRange('A', 'Z')` jumps for PascalCase/acronym bounds and a first-letter switch for relation verbs dropped latency to `47.67 us` (`2.94x` fewer allocations) while preserving exact entity and triplet output. Queries skip triplet scanning altogether via `ExtractEntitiesOnly`.

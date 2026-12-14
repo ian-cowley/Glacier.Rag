@@ -112,7 +112,7 @@ public sealed class OpenAiEmbeddingModel : IEmbeddingModel
         }
         else
         {
-            _http = new HttpClient { Timeout = timeout ?? TimeSpan.FromSeconds(30) };
+            _http = CreateDefaultHttpClient(normalized, timeout);
             _ownsHttpClient = true;
         }
     }
@@ -140,7 +140,7 @@ public sealed class OpenAiEmbeddingModel : IEmbeddingModel
         string? normalizedKey = string.IsNullOrWhiteSpace(apiKey) ? null : apiKey.Trim();
 
         bool ownsClient = httpClient == null;
-        HttpClient client = httpClient ?? new HttpClient { Timeout = timeout ?? TimeSpan.FromSeconds(30) };
+        HttpClient client = httpClient ?? CreateDefaultHttpClient(normalized, timeout);
 
         CancellationTokenSource? timeoutCts = null;
         CancellationToken effectiveToken = cancellationToken;
@@ -337,6 +337,21 @@ public sealed class OpenAiEmbeddingModel : IEmbeddingModel
         string pathPart = (suffixIdx >= 0 ? normalizedBaseUrl[..suffixIdx] : normalizedBaseUrl).TrimEnd('/');
         string suffix = suffixIdx >= 0 ? normalizedBaseUrl[suffixIdx..] : string.Empty;
         return $"{pathPart}/v1/embeddings{suffix}";
+    }
+
+    private static HttpClient CreateDefaultHttpClient(string baseUrl, TimeSpan? timeout)
+    {
+        bool isLoopback = Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri? uri) &&
+            (uri.IsLoopback ||
+             string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(uri.Host, "::1", StringComparison.OrdinalIgnoreCase));
+
+        var handler = new SocketsHttpHandler { UseProxy = !isLoopback };
+        return new HttpClient(handler, disposeHandler: true)
+        {
+            Timeout = timeout ?? TimeSpan.FromSeconds(30)
+        };
     }
 
     private static async Task<float[]> FetchRawEmbeddingAsync(
