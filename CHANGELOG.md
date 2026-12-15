@@ -2,6 +2,10 @@
 
 All notable changes to `Glacier.Rag` are documented here.
 
+## v1.6.1 (2026-12-15)
+
+- Aligned `Glacier.Vector` (`2.0.0`) package dependency.
+
 ## v1.6.0 (2026-12-14)
 
 - **Multimodal GraphRAG (`IMultimodalEmbeddingModel`, `EmbeddingGemma2RagAdapter`, `GraphRagEngine`):**
