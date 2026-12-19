@@ -137,6 +137,12 @@ internal static class SimdEmbeddingMath
             sumSq += val * val;
         }
 
+        if (!float.IsFinite(sumSq))
+        {
+            NormalizeL2ScaledDouble(vec);
+            return;
+        }
+
         if (sumSq > minSumSqThreshold)
         {
             float invNorm = 1.0f / MathF.Sqrt(sumSq);
@@ -198,6 +204,44 @@ internal static class SimdEmbeddingMath
             {
                 Unsafe.Add(ref pVec, i) *= invNorm;
             }
+        }
+    }
+
+    /// <summary>
+    /// Overflow-safe L2 normalization using max-abs scaling and double accumulation.
+    /// Used when the FP32 sum of squares overflows (for example, finite inputs near 1e20f).
+    /// Vectors containing NaN or Infinity are left unchanged.
+    /// </summary>
+    private static void NormalizeL2ScaledDouble(Span<float> vec)
+    {
+        double maxAbs = 0.0;
+        for (int k = 0; k < vec.Length; k++)
+        {
+            float v = vec[k];
+            if (!float.IsFinite(v))
+                return;
+            double a = Math.Abs((double)v);
+            if (a > maxAbs)
+                maxAbs = a;
+        }
+
+        if (maxAbs == 0.0)
+            return;
+
+        double scaledSumSq = 0.0;
+        for (int k = 0; k < vec.Length; k++)
+        {
+            double s = vec[k] / maxAbs;
+            scaledSumSq += s * s;
+        }
+
+        double norm = maxAbs * Math.Sqrt(scaledSumSq);
+        if (!double.IsFinite(norm) || norm <= 0.0)
+            return;
+
+        for (int k = 0; k < vec.Length; k++)
+        {
+            vec[k] = (float)(vec[k] / norm);
         }
     }
 }

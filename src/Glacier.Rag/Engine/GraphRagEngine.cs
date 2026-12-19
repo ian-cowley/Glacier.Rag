@@ -665,12 +665,32 @@ public sealed class GraphRagEngine : IDisposable
         int topK = options?.TopK ?? 3;
         if (topK > 0)
         {
-            int dims = _embeddingModel.Dimensions;
-            float[] rentedEmb = ArrayPool<float>.Shared.Rent(dims);
+            // Track the embedding call in _activeOps so concurrent Dispose() cannot free _embeddingModel mid-call.
+            BeginOperation();
+            int dims;
+            float[] rentedEmb;
+            try
+            {
+                dims = _embeddingModel.Dimensions;
+                rentedEmb = ArrayPool<float>.Shared.Rent(dims);
+            }
+            catch
+            {
+                EndOperation();
+                throw;
+            }
+
             try
             {
                 Span<float> queryEmb = rentedEmb.AsSpan(0, dims);
-                _embeddingModel.GenerateEmbedding(query, queryEmb);
+                try
+                {
+                    _embeddingModel.GenerateEmbedding(query, queryEmb);
+                }
+                finally
+                {
+                    EndOperation();
+                }
                 return RetrieveWithQueryEmbedding(query, queryEmb, options);
             }
             finally
@@ -699,14 +719,22 @@ public sealed class GraphRagEngine : IDisposable
         float[]? queryEmb = null;
         if (topK > 0)
         {
-            if (_embeddingModel is OpenAiEmbeddingModel openAi)
+            BeginOperation();
+            try
             {
-                queryEmb = await openAi.GenerateEmbeddingAsync(query, cancellationToken).ConfigureAwait(false);
+                if (_embeddingModel is OpenAiEmbeddingModel openAi)
+                {
+                    queryEmb = await openAi.GenerateEmbeddingAsync(query, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    queryEmb = new float[_embeddingModel.Dimensions];
+                    _embeddingModel.GenerateEmbedding(query, queryEmb);
+                }
             }
-            else
+            finally
             {
-                queryEmb = new float[_embeddingModel.Dimensions];
-                _embeddingModel.GenerateEmbedding(query, queryEmb);
+                EndOperation();
             }
         }
 
@@ -1046,6 +1074,195 @@ public sealed class GraphRagEngine : IDisposable
                 VectorMatches = externalVectorMatches,
                 DiscoveredEntities = new List<string>(allEntities),
                 GraphRelations = relations,
+                SynthesizedContext = sb.ToString(),
+                ScoredChunks = scoredChunks,
+                VectorSearchLatencyMs = swVec.Elapsed.TotalMilliseconds,
+                GraphTraversalLatencyMs = swGraph.Elapsed.TotalMilliseconds
+            };
+        }
+        finally
+        {
+            ExitReadLockSafe();
+        }
+    }
+
+    /// <summary>
+    /// HippoRAG 2 retrieval: applies recognition-memory triple filtering followed by joint
+    /// entity-and-passage-node Personalized PageRank over a bipartite graph.
+    /// </summary>
+    public HybridRetrievalResult RetrieveHippoRag2(
+        string query,
+        RagOptions? options = null,
+        Func<string, string, string, bool>? tripleVerifier = null,
+        int maxFilteredTriples = 32,
+        float minTripleRelevance = 0.05f,
+        float passageSeedWeight = 0.5f,
+        float entitySeedWeight = 1.0f,
+        float pprAlpha = 0.85f,
+        int pprIterations = 20)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        ArgumentNullException.ThrowIfNull(query);
+
+        int topK = options?.TopK ?? 3;
+        int maxHops = options?.MaxGraphHops ?? 2;
+        int maxDegree = options?.MaxDegreePerNode ?? 25;
+        int maxTriplets = options?.MaxTriplets ?? 100;
+        float minSim = options?.MinSimilarity ?? 0.0f;
+
+        float[] queryVector = new float[_embeddingModel.Dimensions];
+        BeginOperation();
+        try
+        {
+            _embeddingModel.GenerateEmbedding(query, queryVector);
+        }
+        finally
+        {
+            EndOperation();
+        }
+
+        EnterReadLockSafe();
+        try
+        {
+            var swVec = Stopwatch.StartNew();
+            SearchResult[] rawVectorResults = topK > 0 && _vectorIndex.Count > 0
+                ? _vectorIndex.Search(queryVector, topK: Math.Max(topK * 3, 12), efSearch: Math.Max(topK * 6, 48))
+                : [];
+            if (minSim > 0f && rawVectorResults.Length > 0)
+            {
+                var kept = new List<SearchResult>(rawVectorResults.Length);
+                for (int i = 0; i < rawVectorResults.Length; i++)
+                {
+                    if (rawVectorResults[i].Score >= minSim)
+                        kept.Add(rawVectorResults[i]);
+                }
+                rawVectorResults = kept.ToArray();
+            }
+            swVec.Stop();
+
+            var swGraph = Stopwatch.StartNew();
+            var queryEntities = EntityExtractor.ExtractEntitiesOnly(query);
+            var queryEntitySet = new HashSet<string>(queryEntities, StringComparer.OrdinalIgnoreCase);
+
+            var resolvedQueryEntities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string q in queryEntitySet)
+            {
+                if (_canonicalEntitiesByLower.TryGetValue(q, out var canonicals) && canonicals.Count > 0)
+                {
+                    foreach (string c in canonicals)
+                        resolvedQueryEntities.Add(c);
+                }
+                else
+                {
+                    resolvedQueryEntities.Add(q);
+                }
+            }
+
+            // Collect candidate graph triples from query entities and dense-hit chunk entities.
+            var candidateTriples = new List<GraphRelation>();
+            var seenTriplets = new HashSet<(string Source, string Predicate, string Target)>(TripletIgnoreCaseComparer.Instance);
+            var seedLookupEntities = new HashSet<string>(resolvedQueryEntities, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < rawVectorResults.Length; i++)
+            {
+                string? cid = rawVectorResults[i].Metadata;
+                if (cid is not null && _docEntities.TryGetValue(cid, out var ents))
+                {
+                    for (int j = 0; j < ents.Count; j++)
+                        seedLookupEntities.Add(ents[j]);
+                }
+            }
+
+            if (topK > 0 && maxTriplets > 0)
+            {
+                foreach (string ent in seedLookupEntities)
+                {
+                    if (candidateTriples.Count >= maxTriplets) break;
+                    var triplets = _graphSearch.FindNeighborhoodTriplets(ent, maxHops, maxDegree, maxTriplets - candidateTriples.Count);
+                    foreach (var t in triplets)
+                    {
+                        if (seenTriplets.Add((t.Source, t.Predicate, t.Target)))
+                        {
+                            candidateTriples.Add(new GraphRelation
+                            {
+                                Source = t.Source,
+                                Relation = t.Predicate,
+                                Target = t.Target
+                            });
+                            if (candidateTriples.Count >= maxTriplets) break;
+                        }
+                    }
+                }
+            }
+
+            List<GraphRelation> filteredTriples = HippoRag2PassageScorer.FilterRelevantTriples(
+                query,
+                resolvedQueryEntities,
+                candidateTriples,
+                maxTriples: maxFilteredTriples,
+                minRelevanceScore: minTripleRelevance,
+                tripleVerifier: tripleVerifier);
+
+            List<HybridGraphScorer.ScoredChunk> scoredChunks = topK > 0
+                ? HippoRag2PassageScorer.ScoreWithPassageNodePpr(
+                    rawVectorResults,
+                    resolvedQueryEntities,
+                    filteredTriples,
+                    _docEntities,
+                    _chunkContentById,
+                    maxResults: topK,
+                    alpha: pprAlpha,
+                    pprIterations: pprIterations,
+                    passageSeedWeight: passageSeedWeight,
+                    entitySeedWeight: entitySeedWeight)
+                : [];
+            swGraph.Stop();
+
+            int matchCount = topK > 0 ? Math.Min(topK, rawVectorResults.Length) : 0;
+            var externalVectorMatches = new SearchResult[matchCount];
+            for (int i = 0; i < matchCount; i++)
+            {
+                string chunkId = rawVectorResults[i].Metadata ?? string.Empty;
+                string content = _chunkContentById.TryGetValue(chunkId, out var c) ? c : chunkId;
+                externalVectorMatches[i] = new SearchResult(rawVectorResults[i].Id, rawVectorResults[i].Score, content);
+            }
+
+            var allEntities = new HashSet<string>(resolvedQueryEntities, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < filteredTriples.Count; i++)
+            {
+                allEntities.Add(filteredTriples[i].Source);
+                allEntities.Add(filteredTriples[i].Target);
+            }
+
+            var sb = new StringBuilder(512 + scoredChunks.Count * 256);
+            sb.AppendLine("=== KNOWLEDGE GRAPH STRUCTURAL RELATIONSHIPS ===");
+            if (filteredTriples.Count > 0)
+            {
+                for (int i = 0; i < filteredTriples.Count; i++)
+                {
+                    var r = filteredTriples[i];
+                    sb.Append("* ").Append(r.Source).Append(" -> ").Append(r.Relation).Append(" -> ").AppendLine(r.Target);
+                }
+            }
+            else
+            {
+                sb.AppendLine("(Direct entities active in context)");
+            }
+
+            sb.AppendLine("\n=== RETRIEVED SEMANTIC DOCUMENT EXCERPTS ===");
+            for (int i = 0; i < scoredChunks.Count; i++)
+            {
+                var sc = scoredChunks[i];
+                sb.AppendLine($"[Source {i + 1}] (HippoRAG2 PPR: {sc.HybridScore:F4})");
+                sb.AppendLine(sc.Content);
+                sb.AppendLine();
+            }
+
+            return new HybridRetrievalResult
+            {
+                Query = query,
+                VectorMatches = externalVectorMatches,
+                DiscoveredEntities = new List<string>(allEntities),
+                GraphRelations = filteredTriples,
                 SynthesizedContext = sb.ToString(),
                 ScoredChunks = scoredChunks,
                 VectorSearchLatencyMs = swVec.Elapsed.TotalMilliseconds,

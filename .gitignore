@@ -39,6 +39,13 @@ Thumbs.db
 appsettings*.json
 !appsettings.template.json
 *.env*
+*.vault
+.vault_pass
+*.key
+*.pem
+*.pfx
+*.p12
+*.secret*
 
 # Scratch
 brain/
