@@ -12,8 +12,9 @@
 
     <!-- NuGet Package Properties -->
     <PackageId>Glacier.Rag</PackageId>
-    <Version>1.6.1</Version>
-    <PackageReleaseNotes>v1.6.1: Aligned Glacier.Vector 2.0.0 package dependency.</PackageReleaseNotes>
+    <Version>1.7.0</Version>
+    <PackageReleaseNotes>v1.7.0: Added IVisualPageAnalyzer / PdfVisualIngestionRouter for routing sparse or image-required PDF pages to vision models and zero-spawn GitHeadDeltaTracker (.git/HEAD + packed-refs reader).
+v1.6.1: Aligned Glacier.Vector 2.0.0 package dependency.</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
     <Description>Pure C# .NET 10 in-process GraphRAG engine. Unifies dense SIMD vector search (Glacier.Vector) and zero-allocation CSR knowledge graph traversal (Glacier.Graph) directly with native LLM inference (Glacier.Inference) in a single memory space. Replaces Python LangChain, LlamaIndex, Chroma, and Neo4j.</Description>
