@@ -2,6 +2,10 @@
 
 All notable changes to `Glacier.Rag` are documented here.
 
+## v1.7.0 (2026-12-30)
+
+- Added `IVisualPageAnalyzer` / `PdfVisualIngestionRouter` for routing sparse or image-required PDF pages to vision models and zero-spawn `GitHeadDeltaTracker` (`.git/HEAD` + `packed-refs` reader) (`PR #23`).
+
 ## v1.6.1 (2026-12-15)
 
 - Aligned `Glacier.Vector` (`2.0.0`) package dependency.
